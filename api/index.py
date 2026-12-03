@@ -1,7 +1,8 @@
-from http.server import BaseHTTPRequestHandler
+from flask import Flask, jsonify
 import cloudscraper
 from bs4 import BeautifulSoup
-import json
+
+app = Flask(__name__)
 
 ONZA_TROY_EN_GRAMOS = 31.1034768
 
@@ -28,46 +29,47 @@ def extraer_precio_oro(soup):
     return None
 
 
-class handler(BaseHTTPRequestHandler):
-    def do_GET(self):
-        try:
-            scraper = cloudscraper.create_scraper(
-                browser={
-                    'browser': 'chrome',
-                    'platform': 'windows',
-                    'desktop': True
-                }
-            )
+def respuesta(payload, status_code=200):
+    r = jsonify(payload)
+    r.status_code = status_code
+    r.headers['Access-Control-Allow-Origin'] = '*'
+    return r
 
-            url = "https://tradingeconomics.com/commodities"
-            res = scraper.get(url, timeout=10)
 
-            if res.status_code == 200:
-                soup = BeautifulSoup(res.text, 'html.parser')
-                precio_raw = extraer_precio_oro(soup)
+@app.route('/', defaults={'path': ''})
+@app.route('/<path:path>')
+def precio_oro(path):
+    try:
+        scraper = cloudscraper.create_scraper(
+            browser={'browser': 'chrome', 'platform': 'windows', 'desktop': True}
+        )
 
-                if precio_raw:
-                    precio_onza = float(precio_raw.replace(',', ''))
-                    precio_gramo = round(precio_onza / ONZA_TROY_EN_GRAMOS, 2)
+        res = scraper.get("https://tradingeconomics.com/commodities", timeout=10)
 
-                    payload = {
-                        "material": "Oro (Gramos)",
-                        "precio": f"{precio_gramo} USD",
-                        "precio_onza_ref": f"{precio_onza} USD",
-                        "status": "success"
-                    }
-                    status_code = 200
-                else:
-                    # Debug: muestra qué recibió realmente el servidor
-                    payload = {
-                        "error": "No se encontró el precio en la fuente",
-                        "html_length": len(res.text),
-                        "title": soup.title.text.strip() if soup.title else None
-                    }
-                    status_code = 404
-            else:
-                payload = {"error": f"Error del sitio origen: {res.status_code}"}
-                status_code = res.status_code
+        if res.status_code != 200:
+            return respuesta({"error": f"Error del sitio origen: {res.status_code}"}, res.status_code)
 
-        except ValueError:
-            payload = {"error": "El valor encontrado no es un
+        soup = BeautifulSoup(res.text, 'html.parser')
+        precio_raw = extraer_precio_oro(soup)
+
+        if not precio_raw:
+            return respuesta({
+                "error": "No se encontró el precio en la fuente",
+                "html_length": len(res.text),
+                "title": soup.title.text.strip() if soup.title else None
+            }, 404)
+
+        precio_onza = float(precio_raw.replace(',', ''))
+        precio_gramo = round(precio_onza / ONZA_TROY_EN_GRAMOS, 2)
+
+        return respuesta({
+            "material": "Oro (Gramos)",
+            "precio": f"{precio_gramo} USD",
+            "precio_onza_ref": f"{precio_onza} USD",
+            "status": "success"
+        })
+
+    except ValueError:
+        return respuesta({"error": "El valor encontrado no es un número válido"}, 500)
+    except Exception as e:
+        return respuesta({"error": str(e)}, 500)
