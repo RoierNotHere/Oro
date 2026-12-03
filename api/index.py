@@ -1,3 +1,4 @@
+import re
 from flask import Flask, jsonify
 import cloudscraper
 from bs4 import BeautifulSoup
@@ -7,24 +8,35 @@ app = Flask(__name__)
 ONZA_TROY_EN_GRAMOS = 31.1034768
 
 
+def a_numero(texto):
+    """Convierte '3,748.76' en float. Devuelve None si no es número."""
+    try:
+        return float(texto.strip().replace(',', ''))
+    except ValueError:
+        return None
+
+
 def extraer_precio_oro(soup):
-    """Intenta encontrar la celda del precio del oro con varios métodos."""
+    """Busca la fila de Gold en la tabla y devuelve el primer número que encuentre."""
+    links = soup.find_all('a', href=re.compile(r'^(https?://[^/]+)?/commodity/gold/?$'))
 
-    # Método 1: a partir del link de Gold
-    link = soup.find('a', href='/commodity/gold')
-    if link:
+    for link in links:
         fila = link.find_parent('tr')
-        if fila:
-            celda = fila.find('td', id='p') or fila.find('td', class_='datatable-item')
-            if celda:
-                return celda.text.strip()
+        if not fila:
+            continue  # es un link del menú, no de la tabla
 
-    # Método 2: por el atributo data-symbol (el original)
-    fila = soup.find('tr', {'data-symbol': 'XAUUSD:CUR'})
-    if fila:
-        celda = fila.find('td', id='p') or fila.find('td', class_='datatable-item')
+        # Primero intenta con id="p"
+        celda = fila.find('td', id='p')
         if celda:
-            return celda.text.strip()
+            valor = a_numero(celda.get_text())
+            if valor is not None:
+                return valor
+
+        # Si no, toma la primera celda con un número
+        for td in fila.find_all('td'):
+            valor = a_numero(td.get_text())
+            if valor is not None:
+                return valor
 
     return None
 
@@ -50,16 +62,19 @@ def precio_oro(path):
             return respuesta({"error": f"Error del sitio origen: {res.status_code}"}, res.status_code)
 
         soup = BeautifulSoup(res.text, 'html.parser')
-        precio_raw = extraer_precio_oro(soup)
+        precio_onza = extraer_precio_oro(soup)
 
-        if not precio_raw:
+        if precio_onza is None:
+            # Debug para ver qué está recibiendo realmente el servidor
+            idx = res.text.find('/commodity/gold')
             return respuesta({
                 "error": "No se encontró el precio en la fuente",
-                "html_length": len(res.text),
-                "title": soup.title.text.strip() if soup.title else None
+                "title": soup.title.text.strip() if soup.title else None,
+                "links_gold": len(soup.find_all('a', href=re.compile(r'/commodity/gold'))),
+                "filas_tr": len(soup.find_all('tr')),
+                "snippet": res.text[idx - 200: idx + 600] if idx != -1 else "No aparece '/commodity/gold' en el HTML"
             }, 404)
 
-        precio_onza = float(precio_raw.replace(',', ''))
         precio_gramo = round(precio_onza / ONZA_TROY_EN_GRAMOS, 2)
 
         return respuesta({
@@ -69,7 +84,5 @@ def precio_oro(path):
             "status": "success"
         })
 
-    except ValueError:
-        return respuesta({"error": "El valor encontrado no es un número válido"}, 500)
     except Exception as e:
         return respuesta({"error": str(e)}, 500)
